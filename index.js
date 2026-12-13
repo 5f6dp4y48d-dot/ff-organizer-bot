@@ -131,15 +131,15 @@ client.on("interactionCreate", async interaction => {
   }
 
   // VERIFICAR PERMISSÃO
-  if (comando === "vitoria" || comando === "derrota") {
-    if (!interaction.memberPermissions?.has(
-      PermissionFlagsBits.Administrator
-    )) {
-      return interaction.reply({
-        content: "❌ Você não tem permissão para registrar resultados.",
-        ephemeral: true
-      });
-    }
+const DONO_ID = "965663131374329856";
+
+if (comando === "vitoria" || comando === "derrota") {
+  if (interaction.user.id !== DONO_ID) {
+    return interaction.reply({
+      content: "❌ Somente o dono pode registrar vitórias e derrotas!",
+      ephemeral: true
+    });
+  }
 
     const jogador = interaction.options.getUser("jogador");
 
