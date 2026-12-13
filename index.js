@@ -13,15 +13,23 @@ const {
 
 const Database = require("better-sqlite3");
 
-// Banco de dados
 const db = new Database("ranking.db");
 
+// Criar tabela sem perder dados existentes
 db.exec(`
   CREATE TABLE IF NOT EXISTS jogadores (
     user_id TEXT PRIMARY KEY,
-    vitorias INTEGER DEFAULT 0
+    vitorias INTEGER DEFAULT 0,
+    derrotas INTEGER DEFAULT 0
   )
 `);
+
+// Atualizar banco antigo, se necessário
+const colunas = db.prepare("PRAGMA table_info(jogadores)").all();
+
+if (!colunas.some(c => c.name === "derrotas")) {
+  db.exec("ALTER TABLE jogadores ADD COLUMN derrotas INTEGER DEFAULT 0");
+}
 
 const client = new Client({
   intents: [GatewayIntentBits.Guilds]
@@ -31,7 +39,7 @@ const client = new Client({
 const commands = [
   new SlashCommandBuilder()
     .setName("rank")
-    .setDescription("Consultar ranking de vitórias")
+    .setDescription("Consultar estatísticas do jogador")
     .addUserOption(option =>
       option.setName("jogador")
         .setDescription("Jogador que deseja consultar")
@@ -48,8 +56,17 @@ const commands = [
     ),
 
   new SlashCommandBuilder()
+    .setName("derrota")
+    .setDescription("Registrar uma derrota")
+    .addUserOption(option =>
+      option.setName("jogador")
+        .setDescription("Jogador derrotado")
+        .setRequired(true)
+    ),
+
+  new SlashCommandBuilder()
     .setName("top")
-    .setDescription("Ver os melhores jogadores")
+    .setDescription("Ver o TOP 10 jogadores")
 ];
 
 client.once("ready", async () => {
@@ -64,7 +81,7 @@ client.once("ready", async () => {
         process.env.CLIENT_ID,
         process.env.GUILD_ID
       ),
-      { body: commands.map(command => command.toJSON()) }
+      { body: commands.map(c => c.toJSON()) }
     );
 
     console.log("Comandos registrados com sucesso!");
@@ -73,87 +90,107 @@ client.once("ready", async () => {
   }
 });
 
-// Respostas aos comandos
 client.on("interactionCreate", async interaction => {
   if (!interaction.isChatInputCommand()) return;
 
-  const command = interaction.commandName;
+  const comando = interaction.commandName;
 
   // RANK
-  if (command === "rank") {
+  if (comando === "rank") {
     const jogador =
       interaction.options.getUser("jogador") || interaction.user;
 
-    const dados = db.prepare(
-      "SELECT vitorias FROM jogadores WHERE user_id = ?"
-    ).get(jogador.id);
+    const dados = db.prepare(`
+      SELECT vitorias, derrotas
+      FROM jogadores
+      WHERE user_id = ?
+    `).get(jogador.id);
 
     const vitorias = dados?.vitorias || 0;
+    const derrotas = dados?.derrotas || 0;
+    const partidas = vitorias + derrotas;
+
+    const aproveitamento = partidas > 0
+      ? ((vitorias / partidas) * 100).toFixed(1)
+      : "0.0";
 
     const embed = new EmbedBuilder()
       .setColor("#FFD700")
-      .setTitle("🏆 RANK DE JOGADOR")
+      .setTitle("🏆 RANK DO JOGADOR")
       .setThumbnail(jogador.displayAvatarURL())
       .addFields(
-        { name: "Jogador", value: jogador.username, inline: true },
-        { name: "Vitórias", value: `${vitorias}`, inline: true }
+        { name: "Jogador", value: jogador.username, inline: false },
+        { name: "🏆 Vitórias", value: `${vitorias}`, inline: true },
+        { name: "❌ Derrotas", value: `${derrotas}`, inline: true },
+        { name: "🎮 Partidas", value: `${partidas}`, inline: true },
+        { name: "📊 Aproveitamento", value: `${aproveitamento}%`, inline: true }
       )
       .setFooter({ text: "FF ORGANIZER" });
 
-    await interaction.reply({ embeds: [embed] });
+    return interaction.reply({ embeds: [embed] });
   }
 
-  // VITORIA
-  if (command === "vitoria") {
+  // VERIFICAR PERMISSÃO
+  if (comando === "vitoria" || comando === "derrota") {
     if (!interaction.memberPermissions?.has(
       PermissionFlagsBits.Administrator
     )) {
       return interaction.reply({
-        content: "❌ Você não tem permissão para registrar vitórias.",
+        content: "❌ Você não tem permissão para registrar resultados.",
         ephemeral: true
       });
     }
 
     const jogador = interaction.options.getUser("jogador");
 
+    const coluna = comando === "vitoria"
+      ? "vitorias"
+      : "derrotas";
+
     db.prepare(`
-      INSERT INTO jogadores (user_id, vitorias)
+      INSERT INTO jogadores (user_id, ${coluna})
       VALUES (?, 1)
       ON CONFLICT(user_id)
-      DO UPDATE SET vitorias = vitorias + 1
+      DO UPDATE SET ${coluna} = ${coluna} + 1
     `).run(jogador.id);
 
-    await interaction.reply({
-      content: `🏆 Vitória registrada para ${jogador} com sucesso!`
+    const resultado = comando === "vitoria"
+      ? "🏆 Vitória"
+      : "❌ Derrota";
+
+    return interaction.reply({
+      content: `${resultado} registrada para ${jogador} com sucesso!`
     });
   }
 
-  // TOP
-  if (command === "top") {
+  // TOP 10
+  if (comando === "top") {
     const jogadores = db.prepare(`
-      SELECT user_id, vitorias
+      SELECT user_id, vitorias, derrotas
       FROM jogadores
-      ORDER BY vitorias DESC, user_id ASC
+      ORDER BY vitorias DESC, derrotas ASC, user_id ASC
       LIMIT 10
     `).all();
 
     if (jogadores.length === 0) {
-      return interaction.reply("Ainda não existem vitórias registradas!");
+      return interaction.reply("Ainda não existem resultados registrados!");
     }
 
-    const linhas = jogadores.map((jogador, index) =>
-      `**${index + 1}º** <@${jogador.user_id}> — 🏆 ${jogador.vitorias} vitórias`
-    );
+    const linhas = jogadores.map((j, index) => {
+      const partidas = j.vitorias + j.derrotas;
+
+      return `**${index + 1}º** <@${j.user_id}>
+🏆 ${j.vitorias} vitórias | ❌ ${j.derrotas} derrotas | 🎮 ${partidas} partidas`;
+    });
 
     const embed = new EmbedBuilder()
       .setColor("#FFD700")
-      .setTitle("🥇 TOP 10 JOGADORES")
-      .setDescription(linhas.join("\n"))
-      .setFooter({ text: "FF ORGANIZER" });
+      .setTitle("🥇 TOP 10 - FF ORGANIZER")
+      .setDescription(linhas.join("\n\n"))
+      .setFooter({ text: "Ranking oficial do servidor" });
 
-    await interaction.reply({ embeds: [embed] });
+    return interaction.reply({ embeds: [embed] });
   }
 });
 
-// Conectar o bot
 client.login(process.env.DISCORD_TOKEN);
