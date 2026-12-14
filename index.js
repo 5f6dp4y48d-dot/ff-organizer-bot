@@ -23,6 +23,7 @@ const Database = require("better-sqlite3");
 // ==================================
 
 const DONO_ID = "965663131374329856";
+const CATEGORIA_TICKET = "ticket";
 
 const db = new Database("ranking.db");
 
@@ -189,7 +190,24 @@ client.on("interactionCreate", async interaction => {
 
     try {
 
-      // Dono, criador e participantes selecionados
+      // Localizar categoria TICKET
+      const categorias = await interaction.guild.channels.fetch();
+
+      const categoria = categorias.find(channel =>
+        channel &&
+        channel.type === ChannelType.GuildCategory &&
+        channel.name.toLowerCase() === CATEGORIA_TICKET
+      );
+
+      if (!categoria) {
+
+        return interaction.editReply({
+          content: "❌ Não encontrei a categoria TICKET! Crie uma categoria com esse nome no servidor."
+        });
+
+      }
+
+      // Participantes do ticket
       const participantes = [
         ...new Set([
           DONO_ID,
@@ -198,6 +216,7 @@ client.on("interactionCreate", async interaction => {
         ])
       ];
 
+      // Permissões privadas
       const permissoes = [
 
         {
@@ -212,14 +231,12 @@ client.on("interactionCreate", async interaction => {
           allow: [
             PermissionFlagsBits.ViewChannel,
             PermissionFlagsBits.SendMessages,
-            PermissionFlagsBits.ReadMessageHistory,
-            PermissionFlagsBits.ManageChannels
+            PermissionFlagsBits.ReadMessageHistory
           ]
         }
 
       ];
 
-      // Permissões dos participantes
       for (const id of participantes) {
 
         permissoes.push({
@@ -238,12 +255,14 @@ client.on("interactionCreate", async interaction => {
         .replace(/[^a-z0-9-]/g, "")
         .slice(0, 15) || "membro";
 
-      // Criar canal privado
+      // Criar ticket dentro da categoria
       const canal = await interaction.guild.channels.create({
 
         name: `ticket-${nome}-${interaction.id.slice(-4)}`,
 
         type: ChannelType.GuildText,
+
+        parent: categoria.id,
 
         topic: `Criador=${criadorId};Participantes=${participantes.join(",")}`,
 
@@ -259,14 +278,15 @@ client.on("interactionCreate", async interaction => {
           `Olá! Ticket aberto por <@${criadorId}>!\n\n` +
           `**Participantes:**\n` +
           participantes.map(id => `<@${id}>`).join("\n") +
-          "\n\nUtilize este canal para conversar."
+          "\n\nUtilize este canal para conversar.\n\n" +
+          "🔒 Somente o dono do servidor pode fechar este ticket."
         )
         .setFooter({
           text: "FF ORGANIZER"
         })
         .setTimestamp();
 
-      // Botão fechar
+      // Botão de fechar
       const botao = new ActionRowBuilder().addComponents(
 
         new ButtonBuilder()
@@ -283,7 +303,7 @@ client.on("interactionCreate", async interaction => {
       });
 
       return interaction.editReply({
-        content: `✅ Seu ticket foi criado com sucesso: ${canal}`
+        content: `✅ Ticket criado com sucesso dentro da categoria TICKET: ${canal}`
       });
 
     } catch (error) {
@@ -299,13 +319,24 @@ client.on("interactionCreate", async interaction => {
   }
 
   // ==================================
-  // FECHAR TICKET
+  // FECHAR E EXCLUIR TICKET
+  // SOMENTE O DONO
   // ==================================
 
   if (
     interaction.isButton() &&
     interaction.customId === "ticket_close"
   ) {
+
+    // Verificar dono antes de qualquer ação
+    if (interaction.user.id !== DONO_ID) {
+
+      return interaction.reply({
+        content: "❌ Somente o dono do servidor pode fechar e excluir tickets!",
+        ephemeral: true
+      });
+
+    }
 
     const canal = interaction.channel;
 
@@ -316,26 +347,7 @@ client.on("interactionCreate", async interaction => {
     if (!match) {
 
       return interaction.reply({
-        content: "❌ Este canal não é um ticket válido.",
-        ephemeral: true
-      });
-
-    }
-
-    const criadorId = match[1];
-
-    const participantes = match[2]
-      .split(",")
-      .filter(Boolean);
-
-    // Somente criador ou dono podem fechar
-    if (
-      interaction.user.id !== criadorId &&
-      interaction.user.id !== DONO_ID
-    ) {
-
-      return interaction.reply({
-        content: "❌ Somente quem abriu o ticket ou o dono pode fechá-lo!",
+        content: "❌ Este canal não é um ticket válido!",
         ephemeral: true
       });
 
@@ -345,45 +357,21 @@ client.on("interactionCreate", async interaction => {
 
     try {
 
-      // Bloquear mensagens dos participantes,
-      // mantendo o acesso do dono.
-      for (const id of participantes) {
-
-        if (id !== DONO_ID) {
-
-          await canal.permissionOverwrites.edit(id, {
-            SendMessages: false
-          });
-
-        }
-
-      }
-
-      const botaoFechado = new ActionRowBuilder().addComponents(
-
-        new ButtonBuilder()
-          .setCustomId("ticket_closed")
-          .setLabel("Ticket Fechado")
-          .setEmoji("🔒")
-          .setStyle(ButtonStyle.Secondary)
-          .setDisabled(true)
-
+      // Excluir canal automaticamente
+      await canal.delete(
+        `Ticket excluído pelo dono ${interaction.user.tag}`
       );
 
-      await interaction.message.edit({
-        components: [botaoFechado]
-      });
-
       return interaction.editReply({
-        content: "🔒 Ticket fechado com sucesso!"
+        content: "🔒 Ticket fechado e excluído com sucesso!"
       });
 
     } catch (error) {
 
-      console.error("Erro ao fechar ticket:", error);
+      console.error("Erro ao excluir ticket:", error);
 
       return interaction.editReply({
-        content: "❌ Não foi possível fechar o ticket. Verifique as permissões do bot."
+        content: "❌ Não foi possível excluir o ticket. Verifique a permissão Gerenciar Canais."
       });
 
     }
@@ -577,7 +565,8 @@ client.on("interactionCreate", async interaction => {
         "Clique no botão abaixo para abrir seu ticket.\n\n" +
         "🔒 Seu canal será privado.\n" +
         "👥 Você poderá escolher quem participará.\n" +
-        "🛡️ Somente os participantes terão acesso."
+        "📂 Os tickets serão criados na categoria TICKET.\n" +
+        "🛡️ Somente o dono poderá fechar e excluir."
       )
       .setFooter({
         text: "FF ORGANIZER"
