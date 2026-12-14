@@ -8,12 +8,20 @@ const {
   Routes,
   SlashCommandBuilder,
   PermissionFlagsBits,
-  EmbedBuilder
+  EmbedBuilder,
+  ChannelType,
+  ActionRowBuilder,
+  UserSelectMenuBuilder,
+  ButtonBuilder,
+  ButtonStyle
 } = require("discord.js");
 
 const Database = require("better-sqlite3");
 
 const db = new Database("ranking.db");
+
+// ID do único usuário autorizado
+const DONO_ID = "965663131374329856";
 
 // Criar tabela sem perder dados existentes
 db.exec(`
@@ -35,7 +43,7 @@ const client = new Client({
   intents: [GatewayIntentBits.Guilds]
 });
 
-// Comandos
+// COMANDOS
 const commands = [
   new SlashCommandBuilder()
     .setName("rank")
@@ -66,9 +74,14 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("top")
-    .setDescription("Ver o TOP 10 jogadores")
+    .setDescription("Ver o TOP 10 jogadores"),
+
+  new SlashCommandBuilder()
+    .setName("ticket")
+    .setDescription("Abrir um ticket privado")
 ];
 
+// BOT ONLINE
 client.once("ready", async () => {
   console.log(`Bot conectado como ${client.user.tag}`);
 
@@ -90,13 +103,190 @@ client.once("ready", async () => {
   }
 });
 
+// INTERAÇÕES
 client.on("interactionCreate", async interaction => {
+
+  // ==================================
+  // SELEÇÃO DE PARTICIPANTES DO TICKET
+  // ==================================
+
+  if (
+    interaction.isUserSelectMenu() &&
+    interaction.customId === "ticket_select"
+  ) {
+
+    if (interaction.user.id !== DONO_ID) {
+      return interaction.reply({
+        content: "❌ Você não tem permissão!",
+        ephemeral: true
+      });
+    }
+
+    if (!interaction.guild) return;
+
+    await interaction.deferUpdate();
+
+    try {
+      const participantes = [
+        ...new Set([DONO_ID, ...interaction.values])
+      ];
+
+      const permissoes = [
+        {
+          id: interaction.guild.roles.everyone.id,
+          deny: [PermissionFlagsBits.ViewChannel]
+        },
+        {
+          id: client.user.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.ManageChannels
+          ]
+        }
+      ];
+
+      for (const id of participantes) {
+        permissoes.push({
+          id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory
+          ]
+        });
+      }
+
+      const nome = interaction.user.username
+        .toLowerCase()
+        .replace(/[^a-z0-9-]/g, "")
+        .slice(0, 15) || "membro";
+
+      const canal = await interaction.guild.channels.create({
+        name: `ticket-${nome}-${interaction.id.slice(-4)}`,
+        type: ChannelType.GuildText,
+        topic: `Ticket privado. Dono: ${DONO_ID}. Participantes: ${participantes.join(",")}`,
+        permissionOverwrites: permissoes
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor("#2ECC71")
+        .setTitle("🎫 TICKET ABERTO")
+        .setDescription(
+          `Olá! Este ticket foi aberto pelo dono do servidor.\n\n` +
+          `**Participantes:**\n${participantes.map(id => `<@${id}>`).join("\n")}\n\n` +
+          "Utilize este canal para conversar."
+        )
+        .setFooter({ text: "FF ORGANIZER" })
+        .setTimestamp();
+
+      const botao = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("ticket_close")
+          .setLabel("Fechar Ticket")
+          .setEmoji("🔒")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await canal.send({
+        embeds: [embed],
+        components: [botao]
+      });
+
+      await interaction.followUp({
+        content: `✅ Ticket criado com sucesso: ${canal}`,
+        ephemeral: true
+      });
+
+    } catch (error) {
+      console.error("Erro ao criar ticket:", error);
+
+      await interaction.followUp({
+        content: "❌ Não foi possível criar o ticket. Verifique as permissões do bot.",
+        ephemeral: true
+      });
+    }
+
+    return;
+  }
+
+  // ==================================
+  // FECHAR TICKET
+  // ==================================
+
+  if (
+    interaction.isButton() &&
+    interaction.customId === "ticket_close"
+  ) {
+
+    if (interaction.user.id !== DONO_ID) {
+      return interaction.reply({
+        content: "❌ Somente o dono pode fechar este ticket!",
+        ephemeral: true
+      });
+    }
+
+    const canal = interaction.channel;
+
+    if (!canal || !canal.topic?.includes(`Dono: ${DONO_ID}`)) {
+      return interaction.reply({
+        content: "❌ Este canal não foi identificado como um ticket válido.",
+        ephemeral: true
+      });
+    }
+
+    try {
+      const resultado = canal.topic.match(/Participantes: (.*)/);
+      const participantes = resultado
+        ? resultado[1].split(",").filter(Boolean)
+        : [];
+
+      for (const id of participantes) {
+        if (id !== DONO_ID) {
+          await canal.permissionOverwrites.edit(id, {
+            SendMessages: false
+          });
+        }
+      }
+
+      await interaction.update({
+        content: "🔒 Ticket fechado pelo dono do servidor.",
+        components: [
+          new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+              .setCustomId("ticket_closed")
+              .setLabel("Ticket Fechado")
+              .setEmoji("🔒")
+              .setStyle(ButtonStyle.Secondary)
+              .setDisabled(true)
+          )
+        ]
+      });
+
+    } catch (error) {
+      console.error("Erro ao fechar ticket:", error);
+
+      return interaction.reply({
+        content: "❌ Não foi possível fechar o ticket.",
+        ephemeral: true
+      });
+    }
+
+    return;
+  }
+
+  // ==================================
+  // COMANDOS SLASH
+  // ==================================
+
   if (!interaction.isChatInputCommand()) return;
 
   const comando = interaction.commandName;
 
   // RANK
   if (comando === "rank") {
+
     const jogador =
       interaction.options.getUser("jogador") || interaction.user;
 
@@ -130,16 +320,23 @@ client.on("interactionCreate", async interaction => {
     return interaction.reply({ embeds: [embed] });
   }
 
-  // VERIFICAR PERMISSÃO
-const DONO_ID = "965663131374329856";
+  // PERMISSÃO DOS COMANDOS ADMINISTRATIVOS
+  if (
+    comando === "vitoria" ||
+    comando === "derrota" ||
+    comando === "ticket"
+  ) {
 
-if (comando === "vitoria" || comando === "derrota") {
-  if (interaction.user.id !== DONO_ID) {
-    return interaction.reply({
-      content: "❌ Somente o dono pode registrar vitórias e derrotas!",
-      ephemeral: true
-    });
+    if (interaction.user.id !== DONO_ID) {
+      return interaction.reply({
+        content: "❌ Somente o dono pode utilizar este comando!",
+        ephemeral: true
+      });
+    }
   }
+
+  // VITORIA E DERROTA
+  if (comando === "vitoria" || comando === "derrota") {
 
     const jogador = interaction.options.getUser("jogador");
 
@@ -163,8 +360,44 @@ if (comando === "vitoria" || comando === "derrota") {
     });
   }
 
+  // ==================================
+  // ABRIR TICKET
+  // ==================================
+
+  if (comando === "ticket") {
+
+    const menu = new UserSelectMenuBuilder()
+      .setCustomId("ticket_select")
+      .setPlaceholder("Selecione quem participará do ticket")
+      .setMinValues(1)
+      .setMaxValues(10);
+
+    const linha = new ActionRowBuilder()
+      .addComponents(menu);
+
+    const embed = new EmbedBuilder()
+      .setColor("#3498DB")
+      .setTitle("🎫 SISTEMA DE TICKETS")
+      .setDescription(
+        "Selecione as pessoas que poderão participar deste ticket.\n\n" +
+        "🔒 O canal será privado.\n" +
+        "👑 Você será incluído automaticamente."
+      )
+      .setFooter({ text: "FF ORGANIZER" });
+
+    return interaction.reply({
+      embeds: [embed],
+      components: [linha],
+      ephemeral: true
+    });
+  }
+
+  // ==================================
   // TOP 10
+  // ==================================
+
   if (comando === "top") {
+
     const jogadores = db.prepare(`
       SELECT user_id, vitorias, derrotas
       FROM jogadores
@@ -173,7 +406,9 @@ if (comando === "vitoria" || comando === "derrota") {
     `).all();
 
     if (jogadores.length === 0) {
-      return interaction.reply("Ainda não existem resultados registrados!");
+      return interaction.reply({
+        content: "Ainda não existem resultados registrados!"
+      });
     }
 
     const linhas = jogadores.map((j, index) => {
@@ -191,6 +426,7 @@ if (comando === "vitoria" || comando === "derrota") {
 
     return interaction.reply({ embeds: [embed] });
   }
+
 });
 
 client.login(process.env.DISCORD_TOKEN);
